@@ -45,8 +45,7 @@ patches/
 # Reverse-engineering / research notes
 reports/
 
-# Mod jars dropped into libs/ for manual testing. Only the build
-# dependencies (obscure-tooltips, fragmentum) belong in the repository.
+# Mod jars are not versioned: obscure-tooltips and fragmentum are OML-licensed
+# and may not be redistributed outside their official CurseForge/Modrinth
+# pages. Use ./scripts/fetch-deps.sh to download the exact build dependencies.
 libs/*.jar
-!libs/obscure_tooltips-*.jar
-!libs/fragmentum-*.jar
