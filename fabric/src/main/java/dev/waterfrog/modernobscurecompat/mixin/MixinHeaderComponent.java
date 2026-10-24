@@ -24,7 +24,7 @@ public abstract class MixinHeaderComponent {
             try {
                 Class.forName("icyllis.modernui.mc.TooltipRenderer");
                 modernUIAvailable = true;
-            } catch (ClassNotFoundException e) {
+            } catch (Throwable e) {
                 modernUIAvailable = false;
             }
         }

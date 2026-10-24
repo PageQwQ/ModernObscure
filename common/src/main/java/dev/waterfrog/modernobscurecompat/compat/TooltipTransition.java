@@ -1,5 +1,6 @@
 package dev.waterfrog.modernobscurecompat.compat;
 
+import dev.waterfrog.modernobscurecompat.capture.IsolateMode;
 import dev.waterfrog.modernobscurecompat.config.CompatClientConfig;
 import org.joml.Vector2i;
 import org.joml.Vector2ic;
@@ -56,9 +57,22 @@ public final class TooltipTransition {
      */
     public static synchronized Vector2ic animate(int targetX, int targetY,
                                                   int targetWidth, int targetHeight) {
+        // capture pipeline: layered capture needs the untweened geometry.
+        // Reset the size scale as well: otherwise a capture session started
+        // after a normal pop-in would keep the stale scale for its first frames.
+        if (!IsolateMode.transitionEnabled()) {
+            scaleX = 1.0f;
+            scaleY = 1.0f;
+            lastCallMs = 0L;
+            active = false;
+            return new Vector2i(targetX, targetY);
+        }
+
         float tx = targetX;
         float ty = targetY;
-        long now = System.currentTimeMillis();
+        // Monotonic clock: wall-clock jumps must not freeze or fast-forward the
+        // glide for one frame.
+        long now = System.nanoTime() / 1_000_000L;
         long elapsed = now - lastCallMs;
 
         boolean enabled = CompatClientConfig.isEnabled();

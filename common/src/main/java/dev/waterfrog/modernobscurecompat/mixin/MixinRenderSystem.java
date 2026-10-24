@@ -1,5 +1,6 @@
 package dev.waterfrog.modernobscurecompat.mixin;
 
+import com.mojang.blaze3d.shaders.FogShape;
 import com.mojang.blaze3d.systems.RenderSystem;
 import dev.waterfrog.modernobscurecompat.compat.CompatState;
 import org.spongepowered.asm.mixin.Mixin;
@@ -37,6 +38,27 @@ public abstract class MixinRenderSystem {
 
     @Inject(method = "setShaderFogEnd", at = @At("HEAD"), cancellable = true)
     private static void guardFogEnd(float end, CallbackInfo ci) {
+        if (CompatState.isInContentWindow()) {
+            ci.cancel();
+        }
+    }
+
+    @Inject(method = "setShaderFogColor(FFFF)V", at = @At("HEAD"), cancellable = true)
+    private static void guardFogColor(float red, float green, float blue, float alpha, CallbackInfo ci) {
+        if (CompatState.isInContentWindow()) {
+            ci.cancel();
+        }
+    }
+
+    @Inject(method = "setShaderFogColor(FFF)V", at = @At("HEAD"), cancellable = true)
+    private static void guardFogColorRgb(float red, float green, float blue, CallbackInfo ci) {
+        if (CompatState.isInContentWindow()) {
+            ci.cancel();
+        }
+    }
+
+    @Inject(method = "setShaderFogShape", at = @At("HEAD"), cancellable = true)
+    private static void guardFogShape(FogShape shape, CallbackInfo ci) {
         if (CompatState.isInContentWindow()) {
             ci.cancel();
         }

@@ -55,22 +55,22 @@ public abstract class MixinGuiGraphics {
             obscureRenderMethod = clazz.getMethod("render",
                     GuiGraphics.class, Font.class, List.class,
                     int.class, int.class, ClientTooltipPositioner.class);
-        } catch (Exception ignored) {
+        } catch (Throwable ignored) {
         }
         try {
             stackBufferClass = Class.forName("dev.obscuria.tooltips.client.component.StackBuffer");
-        } catch (Exception ignored) {
+        } catch (Throwable ignored) {
         }
         // Fragmentum 5.0.0 replaced ClientGroupTooltip with the Composite* interfaces.
         try {
             compositeClientComponentClass = Class.forName("dev.obscuria.fragmentum.api.client.CompositeClientTooltipComponent");
             compositeClientGetComponents = compositeClientComponentClass.getMethod("getComponents");
-        } catch (Exception ignored) {
+        } catch (Throwable ignored) {
         }
         try {
             compositeTooltipComponentClass = Class.forName("dev.obscuria.fragmentum.api.common.tooltip.CompositeTooltipComponent");
             compositeTooltipGetComponents = compositeTooltipComponentClass.getMethod("getComponents");
-        } catch (Exception ignored) {
+        } catch (Throwable ignored) {
         }
     }
 
@@ -101,7 +101,7 @@ public abstract class MixinGuiGraphics {
             for (Object component : inner) {
                 if (stackBufferClass.isInstance(component)) return true;
             }
-        } catch (Exception ignored) {
+        } catch (Throwable ignored) {
         }
         return false;
     }
@@ -115,7 +115,7 @@ public abstract class MixinGuiGraphics {
         if (obscureRenderMethod == null) return false;
         try {
             return (boolean) obscureRenderMethod.invoke(null, self, font, components, mouseX, mouseY, positioner);
-        } catch (Exception e) {
+        } catch (Throwable e) {
             org.slf4j.LoggerFactory.getLogger("ModernObscureCompat").error("[diag] obscure render threw", e);
             return false;
         }

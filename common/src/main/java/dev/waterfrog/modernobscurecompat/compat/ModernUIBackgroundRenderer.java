@@ -2,238 +2,188 @@ package dev.waterfrog.modernobscurecompat.compat;
 
 import com.mojang.blaze3d.systems.RenderSystem;
 import dev.obscuria.tooltips.client.TooltipState;
+import dev.waterfrog.modernobscurecompat.capture.IsolateMode;
 import net.minecraft.client.gui.GuiGraphics;
-import net.minecraft.client.renderer.ShaderInstance;
+import net.minecraft.world.item.ItemStack;
 import org.joml.Matrix4f;
 import org.joml.Matrix4fStack;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 
 import java.lang.reflect.Field;
 import java.lang.reflect.Method;
 
 /**
  * Renders ModernUI-style rounded SDF tooltip backgrounds.
- * All ModernUI access is through reflection so no compile-time dependency.
+ *
+ * <p>All ModernUI access goes through reflection so this mod has no compile-time
+ * dependency on it. ModernUI owns the shader uniforms, the colour cycling and
+ * the corner radius; this class only calls its private
+ * {@code drawRoundedBackground} with the compat's pose and disables the drop
+ * shadow for that single draw.
  */
 public final class ModernUIBackgroundRenderer {
+
+    private static final Logger LOGGER = LoggerFactory.getLogger("ModernObscureCompat");
 
     private ModernUIBackgroundRenderer() {
     }
 
-    // ---- Cached reflection handles ----
+    private static boolean reflectionAttempted;
+    private static boolean reflectionReady;
+    private static boolean drawFailureLogged;
+
     private static Class<?> tooltipRendererClass;
     private static Class<?> uiManagerClass;
-    private static Class<?> guiRenderTypeClass;
 
-    private static Field sShadowRadiusField;
-    private static Field sShadowAlphaField;
-    private static Field sFillColorField;
-    private static Field sCornerRadiusField;
-    private static Field sBorderWidthField;
-    private static Field sBorderColorCycleField;
-    private static Field hBorderField;
-    private static Field vBorderField;
-
-    private static Method getShaderTooltipMethod;
-    private static Method tooltipRenderTypeMethod;
-    private static Method uiManagerGetInstanceMethod;
-    private static Method drawRoundedBgMethod;
-
-    private static boolean reflectionInitialized;
-
-    // Reflection handle for Matrix4fStack.current to save/restore stack depth
+    private static Field shadowRadiusField;
+    private static Field shadowAlphaField;
+    private static Field borderColorCycleField;
+    private static Field currTimeMillisField;
+    private static Field tooltipRendererField;
     private static Field modelViewStackCurrentField;
 
+    private static Method uiManagerGetInstanceMethod;
+    private static Method drawRoundedBgMethod;
+    private static Method computeWorkingColorMethod;
+    private static Method updateBorderColorMethod;
+
     private static void initReflection() {
-        if (reflectionInitialized) return;
-        reflectionInitialized = true;
+        if (reflectionAttempted) {
+            return;
+        }
+        reflectionAttempted = true;
         try {
             tooltipRendererClass = Class.forName("icyllis.modernui.mc.TooltipRenderer");
+        } catch (ClassNotFoundException absent) {
+            // ModernUI is optional; the caller falls back to obscure's panel.
+            return;
+        }
+        try {
             uiManagerClass = Class.forName("icyllis.modernui.mc.UIManager");
-            guiRenderTypeClass = Class.forName("icyllis.modernui.mc.GuiRenderType");
 
-            sShadowRadiusField = tooltipRendererClass.getDeclaredField("sShadowRadius");
-            sShadowAlphaField = tooltipRendererClass.getDeclaredField("sShadowAlpha");
-            sFillColorField = tooltipRendererClass.getDeclaredField("sFillColor");
-            sCornerRadiusField = tooltipRendererClass.getDeclaredField("sCornerRadius");
-            sBorderWidthField = tooltipRendererClass.getDeclaredField("sBorderWidth");
-            sBorderColorCycleField = tooltipRendererClass.getDeclaredField("sBorderColorCycle");
-            hBorderField = tooltipRendererClass.getDeclaredField("H_BORDER");
-            vBorderField = tooltipRendererClass.getDeclaredField("V_BORDER");
+            // ModernUI's own TooltipRenderer reads these statics from
+            // drawRoundedBackground(); we only toggle the shadow for our draw and
+            // call computeWorkingColor()/updateBorderColor() first.
+            shadowRadiusField = tooltipRendererClass.getDeclaredField("sShadowRadius");
+            shadowAlphaField = tooltipRendererClass.getDeclaredField("sShadowAlpha");
+            borderColorCycleField = tooltipRendererClass.getDeclaredField("sBorderColorCycle");
+            currTimeMillisField = tooltipRendererClass.getDeclaredField("mCurrTimeMillis");
+            currTimeMillisField.setAccessible(true);
 
-            getShaderTooltipMethod = guiRenderTypeClass.getDeclaredMethod("getShaderTooltip");
-            tooltipRenderTypeMethod = guiRenderTypeClass.getDeclaredMethod("tooltip");
+            tooltipRendererField = uiManagerClass.getDeclaredField("mTooltipRenderer");
+            tooltipRendererField.setAccessible(true);
             uiManagerGetInstanceMethod = uiManagerClass.getDeclaredMethod("getInstance");
 
-            // ModernUI's own drawRoundedBackground: (GuiGraphics, Matrix4f, float, float, int, int, boolean, int)
             drawRoundedBgMethod = tooltipRendererClass.getDeclaredMethod(
                     "drawRoundedBackground",
-                    net.minecraft.client.gui.GuiGraphics.class,
-                    org.joml.Matrix4f.class,
+                    GuiGraphics.class,
+                    Matrix4f.class,
                     float.class, float.class, int.class, int.class,
                     boolean.class, int.class);
             drawRoundedBgMethod.setAccessible(true);
 
-            // For saving/restoring ModelViewStack depth
-            modelViewStackCurrentField = Matrix4fStack.class.getDeclaredField("current");
+            computeWorkingColorMethod = tooltipRendererClass.getDeclaredMethod(
+                    "computeWorkingColor", ItemStack.class);
+            computeWorkingColorMethod.setAccessible(true);
+
+            updateBorderColorMethod = tooltipRendererClass.getDeclaredMethod("updateBorderColor");
+            updateBorderColorMethod.setAccessible(true);
+
+            // For saving/restoring ModelViewStack depth. JOML 1.10.5/1.10.8
+            // (the versions used by 1.21.1) name the depth field "curr";
+            // "current" is kept as a fallback for other JOML builds.
+            try {
+                modelViewStackCurrentField = Matrix4fStack.class.getDeclaredField("curr");
+            } catch (NoSuchFieldException missingCurr) {
+                modelViewStackCurrentField = Matrix4fStack.class.getDeclaredField("current");
+            }
             modelViewStackCurrentField.setAccessible(true);
-        } catch (Exception ignored) {
+
+            reflectionReady = true;
+        } catch (Throwable t) {
+            LOGGER.error("[ModernObscure] ModernUI tooltip internals unavailable; "
+                    + "falling back to obscure-tooltips' own panel", t);
         }
     }
 
     /**
-     * Called via reflection from {@code MixinObscureTooltipRenderer}.
+     * Draws ModernUI's rounded panel.
+     *
+     * @return {@code true} when the panel was actually drawn; {@code false} when
+     *         ModernUI is absent/incompatible or anything threw, in which case
+     *         the caller must fall back to {@link TooltipState#renderPanel}.
      */
-    @SuppressWarnings("unchecked")
-    public static void drawRoundedBackground(
-            GuiGraphics gr, Matrix4f pose,
+    public static boolean drawRoundedBackground(
+            GuiGraphics graphics, Matrix4f pose,
             float x, float y, int contentWidth, int contentHeight,
             TooltipState state) {
+        // capture pipeline: draw this layer only when it is selected
+        if (!IsolateMode.drawPanel()) {
+            return false;
+        }
 
         initReflection();
-        if (tooltipRendererClass == null) {
-            return;
+        if (!reflectionReady) {
+            return false;
         }
 
         try {
-            // --- Get UIManager instance and its TooltipRenderer ---
             Object uiManager = uiManagerGetInstanceMethod.invoke(null);
-            Field trField = uiManagerClass.getDeclaredField("mTooltipRenderer");
-            trField.setAccessible(true);
-            Object tooltipRenderer = trField.get(uiManager);
+            if (uiManager == null) {
+                return false;
+            }
+            Object tooltipRenderer = tooltipRendererField.get(uiManager);
             if (tooltipRenderer == null) {
-                return;
+                return false;
             }
 
-            // --- Call computeWorkingColor ---
-            Method computeWorkingColor = tooltipRendererClass.getDeclaredMethod("computeWorkingColor", net.minecraft.world.item.ItemStack.class);
-            computeWorkingColor.setAccessible(true);
-            computeWorkingColor.invoke(tooltipRenderer, state.stack);
-
-            // --- Call updateBorderColor if cycling ---
-            int borderColorCycle = sBorderColorCycleField.getInt(null);
-            Field useSpectrumField = tooltipRendererClass.getDeclaredField("mUseSpectrum");
-            useSpectrumField.setAccessible(true);
-            Field layoutRTLField = tooltipRendererClass.getDeclaredField("mLayoutRTL");
-            layoutRTLField.setAccessible(true);
-            Field currTimeMillisField = tooltipRendererClass.getDeclaredField("mCurrTimeMillis");
-            currTimeMillisField.setAccessible(true);
-
-            if (borderColorCycle > 0) {
-                Method updateBorderColor = tooltipRendererClass.getDeclaredMethod("updateBorderColor");
-                updateBorderColor.setAccessible(true);
-                updateBorderColor.invoke(tooltipRenderer);
+            computeWorkingColorMethod.invoke(tooltipRenderer, state.stack);
+            // ModernUI's own handler updates the animation clock before drawing.
+            // The compat bypasses that handler, and drawRoundedBackground() /
+            // updateBorderColor() both read this field; without the update the
+            // spectrum cycle freezes at the last frame ModernUI itself rendered.
+            currTimeMillisField.setLong(tooltipRenderer, System.currentTimeMillis());
+            if (borderColorCycleField.getInt(null) > 0) {
+                updateBorderColorMethod.invoke(tooltipRenderer);
             }
 
-            // --- Read static config ---
-            float hBorder = hBorderField.getInt(null);
-            float vBorder = vBorderField.getInt(null);
-            float shadowRadius = Math.max(sShadowRadiusField.getFloat(null), 0.00001f);
-            float cornerRadius = sCornerRadiusField.getFloat(null);
-            float borderWidth = sBorderWidthField.getFloat(null);
-            float shadowAlpha = sShadowAlphaField.getFloat(null);
-            int[] fillColor = (int[]) sFillColorField.get(null);
-
-            float tooltipWidth = contentWidth;
-            float tooltipHeight = contentHeight;
-            float halfWidth = tooltipWidth / 2f;
-            float halfHeight = tooltipHeight / 2f;
-            float centerX = x + halfWidth;
-            float centerY = y + halfHeight;
-            float sizeX = halfWidth + hBorder;
-            float sizeY = halfHeight + vBorder;
-
-            ShaderInstance shader = (ShaderInstance) getShaderTooltipMethod.invoke(null);
-            if (shader == null) {
-                return;
-            }
-
-            shader.safeGetUniform("u_PushData0")
-                    .set(sizeX, sizeY, cornerRadius, borderWidth / 2f);
-
-            boolean useSpectrum = useSpectrumField.getBoolean(tooltipRenderer);
-            boolean layoutRTL = layoutRTLField.getBoolean(tooltipRenderer);
-            long currTimeMillis = currTimeMillisField.getLong(tooltipRenderer);
-
-            float rainbowOffset = 0;
-            if (useSpectrum) {
-                rainbowOffset = 1;
-                if (borderColorCycle > 0) {
-                    long overallCycle = borderColorCycle * 4L;
-                    rainbowOffset += (float) (currTimeMillis % overallCycle) / overallCycle;
-                }
-                if (!layoutRTL) {
-                    rainbowOffset = -rainbowOffset;
-                }
-            }
-
-            shader.safeGetUniform("u_PushData1")
-                    .set(shadowAlpha, 1.25f / shadowRadius, (fillColor[0] >>> 24) / 255f, rainbowOffset);
-
-            if (rainbowOffset == 0) {
-                Method chooseBorderColor = tooltipRendererClass.getDeclaredMethod("chooseBorderColor", int.class);
-                chooseBorderColor.setAccessible(true);
-                setBorderColor(shader, "u_PushData2", (int) chooseBorderColor.invoke(tooltipRenderer, 0));
-                setBorderColor(shader, "u_PushData3", (int) chooseBorderColor.invoke(tooltipRenderer, 1));
-                setBorderColor(shader, "u_PushData4", (int) chooseBorderColor.invoke(tooltipRenderer, 3));
-                setBorderColor(shader, "u_PushData5", (int) chooseBorderColor.invoke(tooltipRenderer, 2));
-            }
-
-            // Save ModelViewStack depth to restore in case the method throws
-            // and leaves the stack unbalanced (which causes "max stack size of 16" crashes).
             Matrix4fStack modelViewStack = RenderSystem.getModelViewStack();
-            int originalDepth = 0;
-            if (modelViewStackCurrentField != null) {
-                originalDepth = modelViewStackCurrentField.getInt(modelViewStack);
-            }
+            int originalDepth = modelViewStackCurrentField.getInt(modelViewStack);
 
+            float oldShadowRadius = shadowRadiusField.getFloat(null);
+            float oldShadowAlpha = shadowAlphaField.getFloat(null);
             try {
-                // Delegate to ModernUI's own rendering method.
-                // It handles shader setup, blending, vertex format, and buffering correctly.
-                // Params: GuiGraphics, Matrix4f, x, y, width, height, useGradient, zLevel
-                //
-                // ModernUI draws the drop shadow as part of the same SDF quad as
-                // the background, inflated by shadowRadius * 1.2. That translucent
-                // shadow writes depth over a rectangle larger than the tooltip, so
-                // anything drawn afterwards inside it (JEI overlays, Create's
-                // creative-tab banner, HUD banners, ...) fails the depth test and
-                // vanishes. Disabling the shadow shrinks the quad down to the
-                // tooltip border and the shadow fragments discard, so nothing
-                // outside the panel writes depth. Scoped to this one draw, then the
-                // user's ModernUI settings return.
-                float oldShadowRadius = sShadowRadiusField.getFloat(null);
-                float oldShadowAlpha = sShadowAlphaField.getFloat(null);
-                try {
-                    sShadowRadiusField.setFloat(null, 0.0f);
-                    sShadowAlphaField.setFloat(null, 0.0f);
-                    drawRoundedBgMethod.invoke(tooltipRenderer,
-                            gr, pose, x, y, contentWidth, contentHeight, false, 0);
-                } finally {
-                    sShadowRadiusField.setFloat(null, oldShadowRadius);
-                    sShadowAlphaField.setFloat(null, oldShadowAlpha);
-                }
+                // ModernUI inflates the shadow quad by shadowRadius * 1.2, which
+                // writes depth across a rectangle larger than the tooltip and makes
+                // later HUD geometry fail the depth test. Disable it for this one
+                // draw only; drawRoundedBackground() reads the statics itself.
+                shadowRadiusField.setFloat(null, 0.0F);
+                shadowAlphaField.setFloat(null, 0.0F);
+                drawRoundedBgMethod.invoke(tooltipRenderer,
+                        graphics, pose, x, y, contentWidth, contentHeight, false, 0);
             } finally {
-                // Restore ModelViewStack depth. ModernUI's method pushes/pops internally,
-                // and if it throws, the stack is left unbalanced. This ensures balance.
-                if (modelViewStackCurrentField != null) {
-                    int currentDepth = modelViewStackCurrentField.getInt(modelViewStack);
-                    int diff = currentDepth - originalDepth;
-                    if (diff > 0) {
-                        for (int i = 0; i < diff; i++) {
-                            modelViewStack.popMatrix();
-                        }
-                        RenderSystem.applyModelViewMatrix();
+                shadowRadiusField.setFloat(null, oldShadowRadius);
+                shadowAlphaField.setFloat(null, oldShadowAlpha);
+
+                // If ModernUI threw mid-push, pop the matrices it left behind;
+                // otherwise the "max stack size of 16" crash returns.
+                int diff = modelViewStackCurrentField.getInt(modelViewStack) - originalDepth;
+                if (diff > 0) {
+                    for (int i = 0; i < diff; i++) {
+                        modelViewStack.popMatrix();
                     }
+                    RenderSystem.applyModelViewMatrix();
                 }
             }
-        } catch (Exception ignored) {
+            return true;
+        } catch (Throwable t) {
+            if (!drawFailureLogged) {
+                drawFailureLogged = true;
+                LOGGER.error("[ModernObscure] ModernUI rounded background failed; "
+                        + "falling back to the original panel", t);
+            }
+            return false;
         }
-    }
-
-    private static void setBorderColor(ShaderInstance shader, String name, int argb) {
-        int a = (argb >>> 24);
-        int r = ((argb >> 16) & 0xff);
-        int g = ((argb >> 8) & 0xff);
-        int b = (argb & 0xff);
-        shader.safeGetUniform(name).set(r / 255f, g / 255f, b / 255f, a / 255f);
     }
 }

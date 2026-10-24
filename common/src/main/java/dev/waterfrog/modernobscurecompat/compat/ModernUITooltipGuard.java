@@ -29,7 +29,7 @@ public final class ModernUITooltipGuard {
             Class<?> clazz = Class.forName("icyllis.modernui.mc.TooltipRenderer");
             sTooltipField = clazz.getDeclaredField("sTooltip");
             sTooltipField.setAccessible(true);
-        } catch (Exception ignored) {
+        } catch (Throwable ignored) {
         }
     }
 
@@ -43,7 +43,7 @@ public final class ModernUITooltipGuard {
         if (sTooltipField == null) return false;
         try {
             return sTooltipField.getBoolean(null);
-        } catch (Exception e) {
+        } catch (Throwable e) {
             return false;
         }
     }
@@ -52,7 +52,7 @@ public final class ModernUITooltipGuard {
         if (sTooltipField == null) return;
         try {
             sTooltipField.setBoolean(null, value);
-        } catch (Exception ignored) {
+        } catch (Throwable ignored) {
         }
     }
 

@@ -45,14 +45,14 @@ import java.lang.reflect.Field;
  */
 public final class ModernUIRoundedEffects {
 
-    /** ModernUI draws the tooltip panel at the layout box inflated by this many pixels. */
-    private static final float PANEL_INSET = 4.0F;
+    /** Fallback for ModernUI's {@code H_BORDER} if reflection cannot read it. */
+    private static final float DEFAULT_PANEL_INSET = 4.0F;
 
     /**
      * obscure-tooltips draws every back effect at the layout box inflated by 3 px,
      * which lines up with the inner edge of its own 1 px rectangular panel border.
      * ModernUI instead centres an {@code sBorderWidth}-thick stroke on the panel
-     * outline, so its inner edge sits at {@code PANEL_INSET - sBorderWidth / 2} —
+     * outline, so its inner edge sits at {@code H_BORDER - sBorderWidth / 2} —
      * using 3 px there would leave a strip of dark panel fill between the border
      * and the glow. The glow is therefore aligned to that inner edge, exactly like
      * obscure-tooltips' own geometry does.
@@ -75,17 +75,23 @@ public final class ModernUIRoundedEffects {
     private static boolean initAttempted;
     private static Field cornerRadiusField;
     private static Field borderWidthField;
+    private static Field panelInsetField;
+    private static float panelInset = DEFAULT_PANEL_INSET;
 
     private static boolean init() {
         if (!initAttempted) {
             initAttempted = true;
             try {
                 Class<?> tooltipRenderer = Class.forName("icyllis.modernui.mc.TooltipRenderer");
-                cornerRadiusField = tooltipRenderer.getField("sCornerRadius");
-                borderWidthField = tooltipRenderer.getField("sBorderWidth");
+                cornerRadiusField = tooltipRenderer.getDeclaredField("sCornerRadius");
+                borderWidthField = tooltipRenderer.getDeclaredField("sBorderWidth");
+                panelInsetField = tooltipRenderer.getDeclaredField("H_BORDER");
+                panelInset = Math.max(0.0F, panelInsetField.getInt(null));
             } catch (Throwable ignored) {
                 cornerRadiusField = null;
                 borderWidthField = null;
+                panelInsetField = null;
+                panelInset = DEFAULT_PANEL_INSET;
             }
         }
         return cornerRadiusField != null;
@@ -96,7 +102,12 @@ public final class ModernUIRoundedEffects {
      * ModernUI's border stroke.
      */
     private static float effectOutset() {
-        return PANEL_INSET - borderWidth() * 0.5F;
+        return panelInset() - borderWidth() * 0.5F;
+    }
+
+    /** ModernUI's {@code H_BORDER}: panel outline distance from the layout box. */
+    private static float panelInset() {
+        return Math.max(0.0F, panelInset);
     }
 
     /** ModernUI's {@code sBorderWidth}, i.e. the full width of the border stroke. */
@@ -108,7 +119,7 @@ public final class ModernUIRoundedEffects {
         } catch (Throwable ignored) {
             // fall through
         }
-        return PANEL_INSET - EFFECT_OUTSET_FALLBACK;
+        return panelInset() - EFFECT_OUTSET_FALLBACK;
     }
 
     /**
@@ -117,6 +128,11 @@ public final class ModernUIRoundedEffects {
      */
     public static boolean tryRender(TooltipEffect effect, TooltipState state, GuiGraphics graphics,
                                     int x, int y, int width, int height) {
+        // capture pipeline: the rarity halo is its own layer
+        if (!dev.waterfrog.modernobscurecompat.capture.IsolateMode.drawRim()) {
+            return false;
+        }
+
         if (!init()) {
             return false;
         }
@@ -270,7 +286,7 @@ public final class ModernUIRoundedEffects {
 
     /**
      * Corner radius of obscure's effect rectangles. They are ModernUI's panel
-     * rectangle (layout box + {@value #PANEL_INSET} px, radius
+     * rectangle (layout box + ModernUI's {@code H_BORDER} px, radius
      * {@code sCornerRadius}) inset by the difference, so the radius shrinks by the
      * same amount. Returns 0 when the radius cannot be read, which degenerates to
      * the original square outline.

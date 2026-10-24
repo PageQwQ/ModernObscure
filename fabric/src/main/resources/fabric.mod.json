@@ -4,8 +4,13 @@
   "version": "${version}",
   "name": "ModernObscureCompat",
   "description": "Compatibility layer: renders ModernUI rounded tooltip backgrounds with obscure-tooltips features.",
-  "authors": [],
-  "contact": {},
+  "authors": [
+    "WaterFrog"
+  ],
+  "contact": {
+    "homepage": "https://github.com/PageQwQ/ModernObscure",
+    "sources": "https://github.com/PageQwQ/ModernObscure"
+  },
   "license": "Apache-2.0",
   "icon": "assets/modernobscurecompat/icon.png",
   "environment": "client",
@@ -21,11 +26,11 @@
   "depends": {
     "fabricloader": ">=0.19.2",
     "minecraft": "~1.21.1",
-    "java": ">=21"
+    "java": ">=21",
+    "fragmentum": ">=5.0.0 <6.0.0",
+    "obscure_tooltips": ">=4.2.5 <4.3.0"
   },
   "recommends": {
-    "fragmentum": ">=5.0.0",
-    "obscure_tooltips": "*",
     "modernui": "*"
   },
   "suggests": {

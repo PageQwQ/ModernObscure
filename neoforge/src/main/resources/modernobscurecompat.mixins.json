@@ -2,6 +2,7 @@
   "required": true,
   "minVersion": "0.8",
   "package": "dev.waterfrog.modernobscurecompat.mixin",
+  "plugin": "dev.waterfrog.modernobscurecompat.capture.CaptureMixinPlugin",
   "compatibilityLevel": "JAVA_21",
   "mixinPriority": 0,
   "client": [
@@ -12,7 +13,17 @@
     "MixinObscureTooltipRenderer",
     "MixinRenderSystem",
     "MixinTooltipRenderer",
-    "MixinTooltipState"
+    "MixinTooltipState",
+    "MixinRimLightEffectIsolate",
+    "MixinRayGlowEffectIsolate",
+    "MixinIconParticleEffectIsolate",
+    "MixinStaticIconIsolate",
+    "MixinAccentIconIsolate",
+    "MixinAccentSpinIconIsolate",
+    "MixinAccentBurstIconIsolate",
+    "MixinColorRectSlotIsolate",
+    "MixinShimmerEffectIsolate",
+    "MixinInwardParticleEffectIsolate"
   ],
   "injectors": {
     "defaultRequire": 1

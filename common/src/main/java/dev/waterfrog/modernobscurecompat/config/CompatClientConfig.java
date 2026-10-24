@@ -144,16 +144,16 @@ public final class CompatClientConfig {
     }
 
     private void sanitize() {
-        if (movementSpeed <= 0.0) {
+        if (!Double.isFinite(movementSpeed) || movementSpeed <= 0.0) {
             movementSpeed = 2.0;
         }
-        if (snapDistance < 0.0) {
+        if (!Double.isFinite(snapDistance) || snapDistance < 0.0) {
             snapDistance = 48.0;
         }
-        if (sizeSpeed <= 0.0) {
+        if (!Double.isFinite(sizeSpeed) || sizeSpeed <= 0.0) {
             sizeSpeed = 1.5;
         }
-        if (startScale <= 0.0 || startScale > 1.0) {
+        if (!Double.isFinite(startScale) || startScale <= 0.0 || startScale > 1.0) {
             startScale = 0.9;
         }
     }

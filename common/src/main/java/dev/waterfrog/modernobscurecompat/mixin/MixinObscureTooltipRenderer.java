@@ -3,6 +3,8 @@ package dev.waterfrog.modernobscurecompat.mixin;
 import com.mojang.blaze3d.systems.RenderSystem;
 import dev.obscuria.tooltips.client.TooltipRenderer;
 import dev.obscuria.tooltips.client.TooltipState;
+import dev.obscuria.tooltips.client.component.HeaderComponent;
+import dev.waterfrog.modernobscurecompat.capture.IsolateMode;
 import dev.waterfrog.modernobscurecompat.compat.CompatState;
 import dev.waterfrog.modernobscurecompat.compat.ModernUIBackgroundRenderer;
 import dev.waterfrog.modernobscurecompat.compat.TooltipTransition;
@@ -10,6 +12,7 @@ import net.minecraft.client.gui.Font;
 import net.minecraft.client.gui.GuiGraphics;
 import net.minecraft.client.gui.screens.inventory.tooltip.ClientTooltipComponent;
 import net.minecraft.client.gui.screens.inventory.tooltip.ClientTooltipPositioner;
+import net.minecraft.client.renderer.MultiBufferSource;
 import org.joml.Matrix4f;
 import org.joml.Vector2ic;
 import org.spongepowered.asm.mixin.Mixin;
@@ -44,10 +47,26 @@ public abstract class MixinObscureTooltipRenderer {
     @Unique
     private static volatile Boolean modernUIAvailable;
 
+    /**
+     * Fog start/end before the compat pushed them out, so the exact previous
+     * values can be restored when the tooltip is done. Null when this frame did
+     * not replace the panel (no GL/fog state was touched).
+     */
     @Unique
-    private static final ThreadLocal<List<ClientTooltipComponent>> savedComponents = new ThreadLocal<>();
+    private static final ThreadLocal<float[]> savedFog = new ThreadLocal<>();
+
+    /**
+     * True once this call reached the panel/effects/content part of render().
+     * The RETURN injector must still flush buffered content when ModernUI is
+     * absent and no fog/depth state was changed, so "no saved fog" is not a
+     * valid "nothing was drawn" test.
+     */
     @Unique
-    private static final ThreadLocal<Font> savedFont = new ThreadLocal<>();
+    private static final ThreadLocal<Boolean> rendered = ThreadLocal.withInitial(() -> false);
+
+    /** True only when ModernUI's rounded panel replaced obscure's panel this frame. */
+    @Unique
+    private static final ThreadLocal<Boolean> roundedPanelDrawn = ThreadLocal.withInitial(() -> false);
 
     @Unique
     private static boolean isModernUIAvailable() {
@@ -55,7 +74,7 @@ public abstract class MixinObscureTooltipRenderer {
             try {
                 Class.forName("icyllis.modernui.mc.TooltipRenderer");
                 modernUIAvailable = true;
-            } catch (ClassNotFoundException e) {
+            } catch (Throwable e) {
                 modernUIAvailable = false;
             }
         }
@@ -106,9 +125,40 @@ public abstract class MixinObscureTooltipRenderer {
             cir.setReturnValue(false);
             return;
         }
+        savedFog.remove();
+        rendered.set(false);
+        roundedPanelDrawn.set(false);
         CompatState.setRendering(true);
-        savedComponents.set(components);
-        savedFont.set(font);
+    }
+
+    /**
+     * Capture pipeline: text components are the content layer.
+     */
+    @Redirect(method = "render", at = @At(value = "INVOKE",
+            target = "Lnet/minecraft/client/gui/screens/inventory/tooltip/ClientTooltipComponent;renderText(Lnet/minecraft/client/gui/Font;IILorg/joml/Matrix4f;Lnet/minecraft/client/renderer/MultiBufferSource$BufferSource;)V"))
+    private static void gateContentText(ClientTooltipComponent component, Font font,
+                                        int x, int y, Matrix4f matrix, MultiBufferSource.BufferSource buffer) {
+        if (!IsolateMode.isCaptureEnabled() || IsolateMode.drawContent()) {
+            component.renderText(font, x, y, matrix, buffer);
+        }
+    }
+
+    /**
+     * Capture pipeline: generic image components (item icon, armor preview,
+     * custom images) belong to the item layer, never to the text layer. The
+     * header component is also the thing that draws the slot, so SLOT capture
+     * lets that one through and relies on {@code MixinColorRectSlotIsolate} to
+     * suppress the icons inside it.
+     */
+    @Redirect(method = "render", at = @At(value = "INVOKE",
+            target = "Lnet/minecraft/client/gui/screens/inventory/tooltip/ClientTooltipComponent;renderImage(Lnet/minecraft/client/gui/Font;IILnet/minecraft/client/gui/GuiGraphics;)V"))
+    private static void gateContentImage(ClientTooltipComponent component, Font font,
+                                         int x, int y, GuiGraphics graphics) {
+        if (!IsolateMode.isCaptureEnabled()
+                || IsolateMode.drawItem()
+                || (IsolateMode.drawSlot() && component instanceof HeaderComponent)) {
+            component.renderImage(font, x, y, graphics);
+        }
     }
 
     @Redirect(method = "render", at = @At(value = "INVOKE",
@@ -164,21 +214,22 @@ public abstract class MixinObscureTooltipRenderer {
                                     int mouseX, int mouseY,
                                     ClientTooltipPositioner positioner,
                                     CallbackInfoReturnable<Boolean> cir) {
+        // TooltipRenderer.render() has several early `return false` paths
+        // (config disabled, empty component list, perform() declined). Those
+        // never touched the panel/fog state, so they must not trigger the
+        // expensive flush/depth/fog cleanup either.
+        float[] fog = savedFog.get();
+        if (!rendered.get() && fog == null && !CompatState.isInContentWindow()) {
+            return;
+        }
+
         // Buffered slot/icon geometry is only drawn at this flush. Epic styles disable
         // blend (RayGlow), so re-enable it here or the semi-transparent item_slot
         // texture would be flushed opaque white.
         RenderSystem.enableBlend();
         RenderSystem.defaultBlendFunc();
         RenderSystem.setShaderColor(1.0F, 1.0F, 1.0F, 1.0F);
-        // Re-assert pushed-out fog before the final flush in case anything in the
-        // component loop changed it (the fog guard freezes setters; this covers
-        // draws reading stale uniform values).
-        RenderSystem.setShaderFogStart(10000.0F);
-        RenderSystem.setShaderFogEnd(20000.0F);
         graphics.flush();
-
-        savedComponents.remove();
-        savedFont.remove();
 
         // Restore the vanilla default depth state. The SDF background leaves
         // depth written across the panel, and subsequent HUD/screen geometry
@@ -187,14 +238,32 @@ public abstract class MixinObscureTooltipRenderer {
         // vanish.
         RenderSystem.enableDepthTest();
         RenderSystem.depthFunc(515); // GL_LEQUAL — vanilla default
-        // All tooltip content (text + images from every mod) has been flushed;
-        // release the fog guard so world/HUD rendering can use fog again.
+
+        // Close the guard first so the fog setters below are not cancelled.
         CompatState.closeContentWindow();
+        if (fog != null) {
+            RenderSystem.setShaderFogStart(fog[0]);
+            RenderSystem.setShaderFogEnd(fog[1]);
+            savedFog.remove();
+        }
+        rendered.remove();
     }
 
     @Redirect(method = "render", at = @At(value = "INVOKE",
             target = "Ldev/obscuria/tooltips/client/TooltipState;renderPanel(Lnet/minecraft/client/gui/GuiGraphics;Lorg/joml/Vector2ic;II)V"))
     private static void redirectRenderPanel(TooltipState state, GuiGraphics graphics, Vector2ic pos, int width, int height) {
+        rendered.set(true);
+
+        // capture pipeline: obscure's own panel chrome is the panel layer.
+        // RIM capture intentionally draws no panel, but still needs the rounded
+        // effect replacement, which is gated on the content window.
+        if (!IsolateMode.drawPanel()) {
+            if (IsolateMode.drawRim()) {
+                CompatState.openContentWindow();
+            }
+            return;
+        }
+
         if (!isModernUIAvailable()) {
             state.renderPanel(graphics, pos, width, height);
             return;
@@ -209,8 +278,15 @@ public abstract class MixinObscureTooltipRenderer {
 
             Matrix4f pose = graphics.pose().last().pose();
 
-            ModernUIBackgroundRenderer.drawRoundedBackground(
-                    graphics, pose, (float) pos.x(), (float) pos.y(), width, height, state);
+            if (!ModernUIBackgroundRenderer.drawRoundedBackground(
+                    graphics, pose, (float) pos.x(), (float) pos.y(), width, height, state)) {
+                // Reflection/ModernUI failure: keep obscure's own panel instead
+                // of leaving the tooltip without any background.
+                state.renderPanel(graphics, pos, width, height);
+                return;
+            }
+
+            roundedPanelDrawn.set(true);
 
             // Flush SDF background and reset render state.
             graphics.flush();
@@ -222,11 +298,24 @@ public abstract class MixinObscureTooltipRenderer {
             // Push fog out BEFORE any content is buffered (GUI text is drawn with
             // ModernUI's fogged glyph shaders), then freeze fog via MixinRenderSystem:
             // any mid-loop flush triggered by custom tooltip components draws
-            // buffered glyphs with clean fog.
+            // buffered glyphs with clean fog. Save the previous values so afterRender
+            // can put the exact state back.
+            if (savedFog.get() == null) {
+                savedFog.set(new float[]{
+                        RenderSystem.getShaderFogStart(),
+                        RenderSystem.getShaderFogEnd()
+                });
+            }
             RenderSystem.setShaderFogStart(10000.0F);
             RenderSystem.setShaderFogEnd(20000.0F);
             CompatState.openContentWindow();
         } catch (Exception e) {
+            float[] fog = savedFog.get();
+            if (fog != null) {
+                RenderSystem.setShaderFogStart(fog[0]);
+                RenderSystem.setShaderFogEnd(fog[1]);
+                savedFog.remove();
+            }
             CompatState.closeContentWindow();
             state.renderPanel(graphics, pos, width, height);
         }
@@ -235,10 +324,16 @@ public abstract class MixinObscureTooltipRenderer {
     @Redirect(method = "render", at = @At(value = "INVOKE",
             target = "Ldev/obscuria/tooltips/client/TooltipState;renderFrame(Lnet/minecraft/client/gui/GuiGraphics;Lorg/joml/Vector2ic;II)V"))
     private static void redirectRenderFrame(TooltipState state, GuiGraphics graphics, Vector2ic pos, int width, int height) {
-        if (!isModernUIAvailable()) {
-            state.renderFrame(graphics, pos, width, height);
+        // capture pipeline: obscure's own panel chrome is the panel layer
+        if (IsolateMode.isCaptureEnabled() && !IsolateMode.drawPanel()) {
             return;
         }
-        // SKIP — SDF background already buffered with border included
+
+        // Only skip obscure's frame when the SDF panel actually replaced it.
+        // If ModernUI is absent or its reflection failed, the fallback panel has
+        // no border of its own and must keep obscure's frame.
+        if (!isModernUIAvailable() || !roundedPanelDrawn.get()) {
+            state.renderFrame(graphics, pos, width, height);
+        }
     }
 }

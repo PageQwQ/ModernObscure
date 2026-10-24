@@ -4,7 +4,6 @@ import com.mojang.blaze3d.systems.RenderSystem;
 import dev.obscuria.tooltips.client.component.HeaderComponent;
 import net.minecraft.client.gui.Font;
 import net.minecraft.client.gui.GuiGraphics;
-import net.minecraft.resources.ResourceLocation;
 import org.spongepowered.asm.mixin.Mixin;
 import org.spongepowered.asm.mixin.Unique;
 import org.spongepowered.asm.mixin.injection.At;
@@ -24,7 +23,7 @@ public abstract class MixinHeaderComponent {
             try {
                 Class.forName("icyllis.modernui.mc.TooltipRenderer");
                 modernUIAvailable = true;
-            } catch (ClassNotFoundException e) {
+            } catch (Throwable e) {
                 modernUIAvailable = false;
             }
         }

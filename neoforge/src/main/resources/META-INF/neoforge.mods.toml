@@ -12,7 +12,7 @@ description = "Compatibility layer: renders ModernUI rounded tooltip backgrounds
 [[dependencies.modernobscurecompat]]
 modId = "neoforge"
 type = "required"
-versionRange = "[21.1.0,)"
+versionRange = "[21.1.0,21.2.0)"
 ordering = "NONE"
 side = "CLIENT"
 
@@ -26,14 +26,14 @@ side = "CLIENT"
 [[dependencies.modernobscurecompat]]
 modId = "obscure_tooltips"
 type = "required"
-versionRange = "*"
+versionRange = "[4.2.5,4.3.0)"
 ordering = "NONE"
 side = "CLIENT"
 
 [[dependencies.modernobscurecompat]]
 modId = "fragmentum"
 type = "required"
-versionRange = "[5.0.0,)"
+versionRange = "[5.0.0,6.0.0)"
 ordering = "NONE"
 side = "CLIENT"
 
