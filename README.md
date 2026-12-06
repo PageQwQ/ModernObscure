@@ -26,10 +26,12 @@ The mod requires [Obscure Tooltips](https://modrinth.com/mod/obscure-tooltips) a
 
 ## Building from Source
 
-Requires JDK 21 to run the build (the mod itself is compiled with the Java 17 toolchain) and the 1.20.1 dependency jars in `libs/` (already included in this repository):
+Requires JDK 21 to run the build (the mod itself is compiled with the Java 17 toolchain) and the exact 1.20.1 dependency jars in `libs/`:
 
 - `obscure_tooltips-fabric-1.20.1-3.10.1.jar`, `fragmentum-fabric-1.20.1-5.0.0.jar`
 - `obscure_tooltips-forge-1.20.1-3.10.1.jar`, `fragmentum-forge-1.20.1-5.0.0.jar`
+
+The jars are not redistributed with the repository; download the same files from their Modrinth pages.
 
 ```bash
 git clone https://github.com/PageQwQ/ModernObscure.git
@@ -43,6 +45,24 @@ Built JARs:
 - `fabric/build/libs/modernobscure-compat-fabric-*.jar`
 - `forge/build/libs/modernobscure-compat-forge-*.jar`
 
+## Releasing
+
+Always build release jars with a clean 1.20.1 Loom cache. A corrupted mapping
+cache produced the broken 1.7.0 Forge jar: `remapJar` silently rewrote every
+Minecraft class reference (`GuiGraphics` became `SingleQuadParticle`,
+`PoseStack` became `FrogModel`, ...), and the jar crashed at startup.
+
+```bash
+rm -rf ~/.gradle/caches/fabric-loom/1.20.1
+JAVA_HOME=/path/to/jdk-21 ./gradlew build
+python3 scripts/check_release_jar.py --loader forge --version <mod_version>
+python3 scripts/check_release_jar.py --loader fabric --version <mod_version>
+```
+
+The gate compares the pre-remap dev jar with the release jar and fails if class
+references changed, SRG names are missing, a `@Mixin` target disappeared, or a
+known bad-remap canary is present. Do not publish a jar that fails the gate.
+
 ## Technical Notes
 
 - Multi-loader project using Architectury Loom: shared code lives in `common/`, with per-loader `fabric/` and `forge/` modules for loader-specific metadata
@@ -50,7 +70,8 @@ Built JARs:
 - ThreadLocal guards prevent double-rendering when both mods try to render the same tooltip
 - The SDF background uses `GL_ALWAYS` depth function to prevent AppleSkin bars from being rejected by the depth buffer
 - AppleSkin bars are re-rendered after the SDF flush with clean GL state; reflection is used because AppleSkin's `FoodTooltipRenderer` is package-private and its method name differs between loaders
-- `MixinHeaderComponent` targets the official `renderImage` name; Loom remaps it to Fabric intermediary (`method_32666`) or Forge SRG (`m_183452_`) as needed
+- `MixinHeaderComponent` targets `renderImage` on Fabric and the SRG name `m_183452_` on Forge 1.20.1 (`remap = false`); Forge production runs SRG members, so no refmap is needed
+- `MixinGuiGraphics` on Forge targets `m_280497_` with `remap = false` for the same reason; Loom's "Cannot remap m_280497_" warning during `remapJar` is expected and harmless
 - Fragmentum 5.0.0 rewrote the Obscuria codebase in Kotlin and moved `ARGB` to `dev.obscuria.fragmentum.api.common.color`; `MixinAbstractHeaderLayout` follows the new package
 - Fabric now needs [Fabric Language Kotlin](https://modrinth.com/mod/fabric-language-kotlin) at runtime because Fragmentum 5.0.0 is written in Kotlin
 - Forge 1.20.1 registers mixin configs via the jar manifest `MixinConfigs` attribute (the `mods.toml` `[[mixins]]` section is not parsed); the Forge jar also ships a `pack.mcmeta` because Forge silently drops mod packs that lack one
